@@ -1,0 +1,49 @@
+# GitHub: save as .github/workflows/build.yml in a PRIVATE repo that holds the source zip
+name: build-sisx
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  sisx:
+    runs-on: ubuntu-24.04
+    env:
+      SDK: "0.2.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the source
+        run: unzip -qo "$(ls *.zip | head -n1)"
+      - name: Install the SDK
+        run: |
+          python3 -m venv ~/venv
+          ~/venv/bin/pip install "symbian-platform==$SDK"
+          curl -fL --retry 3 -o /tmp/sdk.tar.gz "https://github.com/hpnkv/symbian-platform/releases/download/v$SDK/symbian-sdk-$SDK-linux-x86_64.tar.gz"
+          ~/venv/bin/symbian sdk install ~/symbian-sdk --archive /tmp/sdk.tar.gz
+          echo "$HOME/venv/bin" >> "$GITHUB_PATH"
+      - name: Make the project
+        run: |
+          symbian init /tmp/hotline --name hotline --uid3 0xE0001234 --architecture armv6 --non-interactive --no-build
+          cd hotline-s60v3
+          cp -r runtime gen symbian cloud /tmp/hotline/
+          cp symbian/main.cpp /tmp/hotline/app.cc
+          cat cloud/hotline.cmake >> /tmp/hotline/CMakeLists.txt
+          cat /tmp/hotline/CMakeLists.txt /tmp/hotline/symbian.toml
+      - name: Compile
+        run: symbian app build --project /tmp/hotline
+      - name: Package and sign
+        run: |
+          cd /tmp/hotline
+          symbian package --project . --artifact .symbian/build/hotline.exe --output .symbian/package
+          symbian signing create --identity hotline --common-name "Hotline"
+          symbian signing sign "$(ls .symbian/package/*.sis | head -n1)" --identity hotline --destination "$GITHUB_WORKSPACE/hotline.sisx"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotline-sisx
+          path: hotline.sisx
+      - name: Facts for fixing a failed build
+        if: failure()
+        run: |
+          grep -rhoE "Symbian::[A-Za-z0-9_+]+" ~/symbian-sdk --include=*.cmake | sort -u | tr '\n' ' ' || true
+          echo
+          symbian package --help || true
+          symbian signing sign --help || true
+          find /tmp/hotline -maxdepth 3 | head -60 || true
